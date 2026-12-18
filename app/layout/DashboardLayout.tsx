@@ -18,10 +18,10 @@ import {
 } from "~/components/ui/sidebar"
 
 const SCENARIO_LABELS: Record<string, string> = {
-  real: "Data Asli (Uber NYC)",
-  best: "Kasus Terbaik (Best)",
-  worst: "Kasus Terburuk (Worst)",
-  custom: "Data Sendiri",
+  real: "Data Uber NYC",
+  best: "Kasus terbaik",
+  worst: "Kasus terburuk",
+  custom: "Data sendiri",
 }
 
 const THEME_STORAGE_KEY = "tubes-aka-theme"
@@ -32,10 +32,10 @@ export default function DashboardLayout() {
   const scenario = searchParams.get("scenario") ?? "real"
   const pageLabel =
     pathname === "/compare"
-      ? "Bandingkan 3 Skenario"
+      ? "Bandingkan 3 kasus"
       : pathname === "/analisis"
-        ? "Analisis & Pseudocode"
-        : (SCENARIO_LABELS[scenario] ?? "Pengujian")
+        ? "Teori dan pseudocode"
+        : (SCENARIO_LABELS[scenario] ?? "Data Uber NYC")
 
   const [theme, setTheme] = React.useState<"dark" | "light">("dark")
 

@@ -17,7 +17,8 @@ import {
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Skeleton } from "~/components/ui/skeleton";
-import { ApiError, isRequestCanceled } from "~/lib/api-handler";
+import { useBenchmarkRequest } from "~/hooks/use-benchmark-request";
+import { downloadCsv, formatTime } from "~/lib/format";
 
 type TrioResult = {
   best: BenchmarkResponse;
@@ -27,52 +28,39 @@ type TrioResult = {
 
 const DEFAULT_COMPARE_SIZES = "1,10,20,100,500,1000,5000,10000";
 
-const formatVal = (ns: number, us: number, unit: TimeUnit): string =>
-  unit === "ns"
-    ? `${ns.toLocaleString("id-ID")} ns`
-    : `${us.toLocaleString("id-ID", { maximumFractionDigits: 3 })} µs`;
-
-const downloadCompareCsv = (trio: TrioResult) => {
-  const header = [
-    "size",
-    "best_iter_us",
-    "best_rec_us",
-    "real_iter_us",
-    "real_rec_us",
-    "worst_iter_us",
-    "worst_rec_us",
-  ];
-  const rows = trio.real.results.map((_, i) => {
-    const b = trio.best.results[i];
-    const r = trio.real.results[i];
-    const w = trio.worst.results[i];
-    return [
-      r?.size ?? "",
-      b?.iterative_us ?? "",
-      b?.recursive_us ?? "",
-      r?.iterative_us ?? "",
-      r?.recursive_us ?? "",
-      w?.iterative_us ?? "",
-      w?.recursive_us ?? "",
-    ].join(",");
-  });
-  const blob = new Blob([[header.join(","), ...rows].join("\n")], {
-    type: "text/csv;charset=utf-8;",
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "perbandingan-best-real-worst.csv";
-  a.click();
-  URL.revokeObjectURL(url);
-};
+const downloadCompareCsv = (trio: TrioResult) =>
+  downloadCsv(
+    "perbandingan-best-real-worst.csv",
+    [
+      "size",
+      "best_iter_us",
+      "best_rec_us",
+      "real_iter_us",
+      "real_rec_us",
+      "worst_iter_us",
+      "worst_rec_us",
+    ],
+    trio.real.results.map((r, i) => {
+      const b = trio.best.results[i];
+      const w = trio.worst.results[i];
+      return [
+        r.size,
+        b?.iterative_us ?? "",
+        b?.recursive_us ?? "",
+        r.iterative_us,
+        r.recursive_us,
+        w?.iterative_us ?? "",
+        w?.recursive_us ?? "",
+      ];
+    }),
+  );
 
 export const meta = () => [
-  { title: "Perbandingan 3 Skenario | Tubes AKA" },
+  { title: "Bandingkan 3 Kasus | Tubes AKA" },
   {
     name: "description",
     content:
-      "Bandingkan running time Euclidean Iteratif vs Rekursif pada Best Case, Real Case (Uber NYC), dan Worst Case (Lamé).",
+      "Bandingkan waktu eksekusi Euclidean GCD iteratif dan rekursif pada kasus terbaik, data Uber NYC, dan kasus terburuk.",
   },
 ];
 
@@ -82,81 +70,37 @@ export default function CompareScenarios() {
   const [yScale, setYScale] = React.useState<YAxisScale>("linear");
   const [algorithm, setAlgorithm] = React.useState<AlgorithmFilter>("both");
 
-  const [trio, setTrio] = React.useState<TrioResult | null>(null);
-  const [isLoading, setIsLoading] = React.useState(false);
-  const [elapsedSec, setElapsedSec] = React.useState(0);
-  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
-
-  const abortRef = React.useRef<AbortController | null>(null);
-
-  const cancelRequest = React.useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    setIsLoading(false);
-  }, []);
-
-  React.useEffect(() => {
-    if (!isLoading) {
-      setElapsedSec(0);
-      return;
-    }
-    const start = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - start) / 1000));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [isLoading]);
+  const {
+    data: trio,
+    isLoading,
+    elapsedSec,
+    errorMsg,
+    run,
+    fail,
+    cancel: cancelRequest,
+  } = useBenchmarkRequest<TrioResult>();
 
   const runComparison = React.useCallback(
-    async (targetSizes: string) => {
-      cancelRequest();
-      setErrorMsg(null);
-
-      const trimmed = targetSizes.trim();
-      if (!trimmed) {
-        setErrorMsg("Masukkan minimal satu jumlah data uji (n).");
+    (targetSizes: string) => {
+      const sizes = targetSizes.trim();
+      if (!sizes) {
+        fail('Isi minimal satu ukuran data, misalnya "10,100,1000".');
         return;
       }
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setIsLoading(true);
-
-      try {
+      const fetchScenario = (
+        scenario: "best" | "real" | "worst",
+        signal: AbortSignal,
+      ) => getBenchmark({ scenario, sizes, sample_limit: 0 }, signal);
+      return run(async (signal) => {
         const [best, real, worst] = await Promise.all([
-          getBenchmark(
-            { scenario: "best", sizes: trimmed, sample_limit: 0 },
-            controller.signal,
-          ),
-          getBenchmark(
-            { scenario: "real", sizes: trimmed, sample_limit: 0 },
-            controller.signal,
-          ),
-          getBenchmark(
-            { scenario: "worst", sizes: trimmed, sample_limit: 0 },
-            controller.signal,
-          ),
+          fetchScenario("best", signal),
+          fetchScenario("real", signal),
+          fetchScenario("worst", signal),
         ]);
-        setTrio({ best, real, worst });
-      } catch (err) {
-        if (isRequestCanceled(err)) return;
-        if (err instanceof ApiError) {
-          setErrorMsg(err.message);
-        } else {
-          setErrorMsg(
-            "Pengujian belum berhasil dijalankan. Silakan coba lagi.",
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          setIsLoading(false);
-        }
-      }
+        return { best, real, worst };
+      }, "Perbandingan gagal karena server tidak merespons dengan benar. Pastikan backend menyala, lalu coba lagi.");
     },
-    [cancelRequest],
+    [fail, run],
   );
 
   React.useEffect(() => {
@@ -169,11 +113,11 @@ export default function CompareScenarios() {
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Perbandingan 3 Skenario Pengujian
+            Bandingkan 3 kasus
           </h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
-            Uji Kasus Terbaik, Data Asli Uber NYC, dan Kasus Terburuk sekaligus
-            pada jumlah data yang sama untuk melihat perbedaan pertumbuhannya.
+            Kasus terbaik, data Uber NYC, dan kasus terburuk diuji dengan
+            ukuran data yang sama, jadi beda pertumbuhannya langsung terlihat.
           </p>
         </div>
       </div>
@@ -193,26 +137,8 @@ export default function CompareScenarios() {
                   htmlFor="compare-sizes"
                   className="text-xs font-medium text-foreground"
                 >
-                  Jumlah Data Uji (n), pisahkan dengan koma
+                  Ukuran data (n), pisahkan dengan koma
                 </label>
-                <div className="flex gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setSizesInput(DEFAULT_COMPARE_SIZES)}
-                    className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                  >
-                    (1..10.000)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSizesInput("10,100,1000,5000,10000,25000")
-                    }
-                    className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                  >
-                    Skala Menengah
-                  </button>
-                </div>
               </div>
               <Input
                 id="compare-sizes"
@@ -221,6 +147,9 @@ export default function CompareScenarios() {
                 disabled={isLoading}
                 className="tabular-nums"
               />
+              <p className="text-xs text-muted-foreground">
+                Isi angka berapa saja, misalnya 50,500,20000.
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -231,8 +160,8 @@ export default function CompareScenarios() {
               >
                 <PlayIcon aria-hidden="true" />
                 {isLoading
-                  ? `Mengukur 3 Skenario (${elapsedSec} dtk)...`
-                  : "Mulai Perbandingan"}
+                  ? `Mengukur 3 kasus (${elapsedSec} detik)`
+                  : "Mulai perbandingan"}
               </Button>
               {isLoading && (
                 <Button
@@ -253,7 +182,7 @@ export default function CompareScenarios() {
                   className="min-h-11 md:min-h-8"
                 >
                   <DownloadIcon aria-hidden="true" />
-                  Ekspor CSV
+                  Unduh CSV
                 </Button>
               )}
             </div>
@@ -261,7 +190,7 @@ export default function CompareScenarios() {
 
           <div className="flex flex-wrap items-center gap-4 border-t border-border pt-3 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-muted-foreground">Algoritma:</span>
+              <span className="text-muted-foreground">Tampilkan:</span>
               {(
                 [
                   { id: "both", label: "Keduanya" },
@@ -284,7 +213,7 @@ export default function CompareScenarios() {
             </div>
 
             <div className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">Skala Y:</span>
+              <span className="text-muted-foreground">Skala sumbu Y:</span>
               {(["linear", "log"] as const).map((s) => (
                 <Button
                   key={s}
@@ -340,7 +269,7 @@ export default function CompareScenarios() {
             className="min-h-11 md:min-h-8"
           >
             <RefreshCwIcon aria-hidden="true" />
-            Coba Lagi
+            Coba lagi
           </Button>
         </div>
       )}
@@ -351,17 +280,24 @@ export default function CompareScenarios() {
           aria-live="polite"
           className="grid gap-4 lg:grid-cols-3"
         >
-          {["Best Case", "Real (Uber NYC)", "Worst Case (Lamé)"].map((name) => (
+          {["Kasus terbaik", "Data Uber NYC", "Kasus terburuk"].map((name) => (
             <div
               key={name}
               className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
             >
               <p className="text-sm font-medium text-muted-foreground">
-                Memuat {name}... ({elapsedSec} dtk)
+                Mengukur {name}. Sudah {elapsedSec} detik.
               </p>
               <Skeleton className="h-64 w-full rounded-lg" />
             </div>
           ))}
+        </div>
+      )}
+
+      {!isLoading && !trio && !errorMsg && (
+        <div className="rounded-xl border border-dashed border-border bg-muted/20 p-8 text-center text-sm text-muted-foreground">
+          Belum ada hasil karena pengujian dibatalkan. Klik Mulai perbandingan
+          untuk mengulang.
         </div>
       )}
 
@@ -372,20 +308,20 @@ export default function CompareScenarios() {
               [
                 {
                   key: "best",
-                  title: "Best Case (Kelipatan)",
+                  title: "Kasus terbaik (kelipatan)",
                   subtitle: "Ω(1) per pasangan • Θ(n) total",
                   res: trio.best,
                 },
                 {
                   key: "real",
-                  title: "Real Case (Uber NYC)",
-                  subtitle: "Average Case • Θ(n log m)",
+                  title: "Data Uber NYC (kasus rata-rata)",
+                  subtitle: "Θ(n log m)",
                   res: trio.real,
                 },
                 {
                   key: "worst",
-                  title: "Worst Case (Fibonacci / Lamé)",
-                  subtitle: "O(n log M) • ~90 langkah/pasangan",
+                  title: "Kasus terburuk (Fibonacci)",
+                  subtitle: "O(n log M), sekitar 90 langkah per pasangan",
                   res: trio.worst,
                 },
               ] as const
@@ -414,10 +350,10 @@ export default function CompareScenarios() {
 
           <section className="rounded-xl border border-border bg-card p-4">
             <h2 className="text-sm font-semibold text-foreground">
-              Tabel Gabungan Running Time (Best vs Real vs Worst)
+              Waktu ketiga kasus per ukuran data
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Perbandingan langsung dalam satuan{" "}
+              Dalam satuan{" "}
               {unit === "us" ? "mikrodetik (µs)" : "nanodetik (ns)"}.
             </p>
             <div className="mt-3 overflow-x-auto">
@@ -428,22 +364,22 @@ export default function CompareScenarios() {
                       n
                     </th>
                     <th scope="col" className="py-2 pr-3 text-right">
-                      Best (Iter)
+                      Terbaik (iter)
                     </th>
                     <th scope="col" className="py-2 pr-3 text-right">
-                      Best (Rek)
+                      Terbaik (rek)
                     </th>
                     <th scope="col" className="py-2 pr-3 text-right">
-                      Real (Iter)
+                      Uber (iter)
                     </th>
                     <th scope="col" className="py-2 pr-3 text-right">
-                      Real (Rek)
+                      Uber (rek)
                     </th>
                     <th scope="col" className="py-2 pr-3 text-right">
-                      Worst (Iter)
+                      Terburuk (iter)
                     </th>
                     <th scope="col" className="py-2 text-right">
-                      Worst (Rek)
+                      Terburuk (rek)
                     </th>
                   </tr>
                 </thead>
@@ -458,7 +394,7 @@ export default function CompareScenarios() {
                         </td>
                         <td className="py-2 pr-3 text-right text-[var(--chart-1)]">
                           {bestRow
-                            ? formatVal(
+                            ? formatTime(
                                 bestRow.iterative_ns,
                                 bestRow.iterative_us,
                                 unit,
@@ -467,7 +403,7 @@ export default function CompareScenarios() {
                         </td>
                         <td className="py-2 pr-3 text-right text-[var(--chart-2)]">
                           {bestRow
-                            ? formatVal(
+                            ? formatTime(
                                 bestRow.recursive_ns,
                                 bestRow.recursive_us,
                                 unit,
@@ -475,14 +411,14 @@ export default function CompareScenarios() {
                             : "-"}
                         </td>
                         <td className="py-2 pr-3 text-right text-[var(--chart-1)]">
-                          {formatVal(
+                          {formatTime(
                             realRow.iterative_ns,
                             realRow.iterative_us,
                             unit,
                           )}
                         </td>
                         <td className="py-2 pr-3 text-right text-[var(--chart-2)]">
-                          {formatVal(
+                          {formatTime(
                             realRow.recursive_ns,
                             realRow.recursive_us,
                             unit,
@@ -490,7 +426,7 @@ export default function CompareScenarios() {
                         </td>
                         <td className="py-2 pr-3 text-right text-[var(--chart-1)]">
                           {worstRow
-                            ? formatVal(
+                            ? formatTime(
                                 worstRow.iterative_ns,
                                 worstRow.iterative_us,
                                 unit,
@@ -499,7 +435,7 @@ export default function CompareScenarios() {
                         </td>
                         <td className="py-2 text-right text-[var(--chart-2)]">
                           {worstRow
-                            ? formatVal(
+                            ? formatTime(
                                 worstRow.recursive_ns,
                                 worstRow.recursive_us,
                                 unit,

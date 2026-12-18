@@ -100,6 +100,68 @@ const detectDelimiter = (firstLine: string): string => {
   return ","
 }
 
+type Pair = [number, number]
+type Cols = string[]
+
+const toPositiveInt = (n: number): number => Math.max(1, Math.round(n))
+
+// Reads lines until `limit` items are kept; `pick` returns null to skip a line.
+const collect = <T>(
+  lines: string[],
+  delimiter: string,
+  limit: number,
+  wasFileSliced: boolean,
+  pick: (cols: Cols) => T | null
+): { items: T[]; truncated: boolean } => {
+  const items: T[] = []
+  let truncated = wasFileSliced
+  for (const line of lines) {
+    if (items.length >= limit) {
+      truncated = true
+      break
+    }
+    const item = pick(splitCsvLine(line, delimiter))
+    if (item !== null) items.push(item)
+  }
+  return { items, truncated }
+}
+
+const pickNumbers =
+  (i: number, j: number, toInt: boolean) =>
+  (cols: Cols): Pair | null => {
+    const a = parseNumericCell(cols[i])
+    const b = parseNumericCell(cols[j])
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+    return toInt ? [toPositiveInt(a), toPositiveInt(b)] : [a, b]
+  }
+
+// A series of n values becomes n - 1 consecutive pairs, so read one extra value.
+const consecutivePairs = (
+  lines: string[],
+  delimiter: string,
+  maxRows: number,
+  wasFileSliced: boolean,
+  pick: (cols: Cols) => number
+) => {
+  const { items, truncated } = collect(
+    lines,
+    delimiter,
+    maxRows + 1,
+    wasFileSliced,
+    (cols) => {
+      const v = pick(cols)
+      return Number.isFinite(v) ? v : null
+    }
+  )
+  const pairs = items.slice(1).map((v, i): Pair => [items[i], v])
+  return { pairs, truncated }
+}
+
+const looksLikeCoordinate = (a: number, b: number): boolean =>
+  Math.abs(a) <= 90 &&
+  Math.abs(b) <= 180 &&
+  (!Number.isInteger(a) || !Number.isInteger(b))
+
 export const parseCsvContent = (
   rawText: string,
   maxRows = DEFAULT_MAX_ROWS,
@@ -115,47 +177,39 @@ export const parseCsvContent = (
     .map((l) => l.trim())
     .filter(Boolean)
 
-  if (allLines.length === 0) {
-    throw new Error("Tidak ada baris data pada file CSV.")
-  }
-
   const firstLine = allLines[0]
   const delimiter = detectDelimiter(firstLine)
   const firstCols = splitCsvLine(firstLine, delimiter)
   const normalizedHeaders = firstCols.map((c) =>
     c.replace(/^"|"$/g, "").trim().toLowerCase()
   )
+  const run = <T>(lines: string[], pick: (cols: Cols) => T | null) =>
+    collect(lines, delimiter, maxRows, wasFileSliced, pick)
 
-  // 1. Headerless 2+ numeric columns
+  // 1. Headerless 2+ numeric columns: lat/lon-like decimals are coordinates, else (a, b) pairs
   const nonEmptyFirstCols = firstCols.filter((c) => c !== "")
   const isHeaderlessNumeric =
     nonEmptyFirstCols.length >= 2 &&
     nonEmptyFirstCols.every((c) => Number.isFinite(parseNumericCell(c)))
 
   if (isHeaderlessNumeric) {
-    const pairs: [number, number][] = []
-    let truncated = wasFileSliced
-    for (const line of allLines) {
-      if (pairs.length >= maxRows) {
-        truncated = true
-        break
+    const isCoords = looksLikeCoordinate(
+      parseNumericCell(firstCols[0]),
+      parseNumericCell(firstCols[1])
+    )
+    const { items, truncated } = run(allLines, pickNumbers(0, 1, !isCoords))
+    if (isCoords) {
+      if (items.length < 3) {
+        throw new Error(
+          `Kolom koordinat (kolom 1 & 2) membutuhkan minimal 3 baris valid, ditemukan ${items.length}.`
+        )
       }
-      const cols = splitCsvLine(line, delimiter)
-      const a = parseNumericCell(cols[0])
-      const b = parseNumericCell(cols[1])
-      if (Number.isFinite(a) && Number.isFinite(b)) {
-        pairs.push([Math.max(1, Math.round(a)), Math.max(1, Math.round(b))])
-      }
+      return { kind: "coords", data: items, detectedColumns: "kolom 1 & 2 (lat, lon)", truncated }
     }
-    if (pairs.length === 0) {
+    if (items.length === 0) {
       throw new Error("Tidak ditemukan pasangan angka valid pada file CSV.")
     }
-    return {
-      kind: "pairs",
-      data: pairs,
-      detectedColumns: "kolom 1 & 2",
-      truncated,
-    }
+    return { kind: "pairs", data: items, detectedColumns: "kolom 1 & 2", truncated }
   }
 
   if (allLines.length < 2) {
@@ -181,28 +235,15 @@ export const parseCsvContent = (
   ])
 
   if (latIdx !== -1 && lonIdx !== -1) {
-    const coords: [number, number][] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (coords.length >= maxRows) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const lat = parseNumericCell(cols[latIdx])
-      const lon = parseNumericCell(cols[lonIdx])
-      if (Number.isFinite(lat) && Number.isFinite(lon)) {
-        coords.push([lat, lon])
-      }
-    }
-    if (coords.length < 3) {
+    const { items, truncated } = run(dataLines, pickNumbers(latIdx, lonIdx, false))
+    if (items.length < 3) {
       throw new Error(
-        `Kolom koordinat (${firstCols[latIdx]}, ${firstCols[lonIdx]}) membutuhkan minimal 3 baris valid, ditemukan ${coords.length}.`
+        `Kolom koordinat (${firstCols[latIdx]}, ${firstCols[lonIdx]}) membutuhkan minimal 3 baris valid, ditemukan ${items.length}.`
       )
     }
     return {
       kind: "coords",
-      data: coords,
+      data: items,
       detectedColumns: `${firstCols[latIdx]}, ${firstCols[lonIdx]}`,
       truncated,
     }
@@ -213,24 +254,11 @@ export const parseCsvContent = (
   const bIdx = findColumnIndex(normalizedHeaders, ["b"])
 
   if (aIdx !== -1 && bIdx !== -1) {
-    const pairs: [number, number][] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (pairs.length >= maxRows) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const a = parseNumericCell(cols[aIdx])
-      const b = parseNumericCell(cols[bIdx])
-      if (Number.isFinite(a) && Number.isFinite(b)) {
-        pairs.push([Math.max(1, Math.round(a)), Math.max(1, Math.round(b))])
-      }
-    }
-    if (pairs.length > 0) {
+    const { items, truncated } = run(dataLines, pickNumbers(aIdx, bIdx, true))
+    if (items.length > 0) {
       return {
         kind: "pairs",
-        data: pairs,
+        data: items,
         detectedColumns: `${firstCols[aIdx]}, ${firstCols[bIdx]}`,
         truncated,
       }
@@ -254,89 +282,30 @@ export const parseCsvContent = (
     .filter((entry) => entry.hits >= Math.max(1, Math.floor(sampleSize * 0.5)))
     .map((entry) => entry.idx)
 
-  // 4a. Prefer explicit distance column if present as single-column distance series
-  const distIdx = findColumnIndex(normalizedHeaders, [
-    "distance",
-    "jarak",
-    "meters",
-    "meter",
-  ])
-  if (distIdx !== -1 && numericColIndices.length === 1) {
-    const values: number[] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (values.length >= maxRows + 1) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const val = parseNumericCell(cols[distIdx])
-      if (Number.isFinite(val)) {
-        values.push(Math.max(1, Math.round(val)))
-      }
-    }
-    const pairs: [number, number][] = []
-    for (let i = 0; i + 1 < values.length; i += 1) {
-      pairs.push([values[i], values[i + 1]])
-    }
-    if (pairs.length > 0) {
-      return {
-        kind: "pairs",
-        data: pairs,
-        detectedColumns: `${firstCols[distIdx]} (berurutan)`,
-        truncated,
-      }
-    }
-  }
-
-  // 4b. Two or more numeric columns (e.g. active_vehicles & trips, Number of Trips & Number of Vehicles)
+  // 4a. Two or more numeric columns (e.g. active_vehicles & trips, Number of Trips & Number of Vehicles)
   if (numericColIndices.length >= 2) {
-    const c1 = numericColIndices[0]
-    const c2 = numericColIndices[1]
-    const pairs: [number, number][] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (pairs.length >= maxRows) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const a = parseNumericCell(cols[c1])
-      const b = parseNumericCell(cols[c2])
-      if (Number.isFinite(a) && Number.isFinite(b)) {
-        pairs.push([Math.max(1, Math.round(a)), Math.max(1, Math.round(b))])
-      }
-    }
-    if (pairs.length > 0) {
+    const [c1, c2] = numericColIndices
+    const { items, truncated } = run(dataLines, pickNumbers(c1, c2, true))
+    if (items.length > 0) {
       return {
         kind: "pairs",
-        data: pairs,
+        data: items,
         detectedColumns: `${firstCols[c1]}, ${firstCols[c2]}`,
         truncated,
       }
     }
   }
 
-  // 4c. Single numeric column (e.g. locationID in janjune-15, Address number in Dial7) -> consecutive pairs
+  // 4b. Single numeric column (e.g. distance, locationID in janjune-15, Address number in Dial7) -> consecutive pairs
   if (numericColIndices.length === 1) {
     const c1 = numericColIndices[0]
-    const values: number[] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (values.length >= maxRows + 1) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const val = parseNumericCell(cols[c1])
-      if (Number.isFinite(val)) {
-        values.push(Math.max(1, Math.round(val)))
-      }
-    }
-    const pairs: [number, number][] = []
-    for (let i = 0; i + 1 < values.length; i += 1) {
-      pairs.push([values[i], values[i + 1]])
-    }
+    const { pairs, truncated } = consecutivePairs(
+      dataLines,
+      delimiter,
+      maxRows,
+      wasFileSliced,
+      (cols) => toPositiveInt(parseNumericCell(cols[c1]))
+    )
     if (pairs.length > 0) {
       return {
         kind: "pairs",
@@ -348,9 +317,7 @@ export const parseCsvContent = (
   }
 
   // 5. Time + Address columns (covers American, Carmel, Diplo, Federal, Firstclass, Highclass, Prestige, Skyline)
-  const timeIdx = normalizedHeaders.findIndex(
-    (h) => h === "time" || h.includes("time")
-  )
+  const timeIdx = normalizedHeaders.findIndex((h) => h.includes("time"))
   const addressIdx = normalizedHeaders.findIndex(
     (h) =>
       h.includes("address") ||
@@ -360,24 +327,17 @@ export const parseCsvContent = (
   )
 
   if (timeIdx !== -1 && addressIdx !== -1) {
-    const pairs: [number, number][] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (pairs.length >= maxRows) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
+    const { items, truncated } = run(dataLines, (cols): Pair | null => {
       const timeSec = parseTimeToSeconds(cols[timeIdx])
       const addrNum = extractFirstPositiveInt(cols[addressIdx])
-      if (Number.isFinite(timeSec) && Number.isFinite(addrNum)) {
-        pairs.push([addrNum, timeSec])
-      }
-    }
-    if (pairs.length > 0) {
+      return Number.isFinite(timeSec) && Number.isFinite(addrNum)
+        ? [addrNum, timeSec]
+        : null
+    })
+    if (items.length > 0) {
       return {
         kind: "pairs",
-        data: pairs,
+        data: items,
         detectedColumns: `${firstCols[addressIdx]} (nomor) & ${firstCols[timeIdx]} (detik)`,
         truncated,
       }
@@ -385,23 +345,13 @@ export const parseCsvContent = (
   }
 
   if (timeIdx !== -1) {
-    const times: number[] = []
-    let truncated = wasFileSliced
-    for (const line of dataLines) {
-      if (times.length >= maxRows + 1) {
-        truncated = true
-        break
-      }
-      const cols = splitCsvLine(line, delimiter)
-      const timeSec = parseTimeToSeconds(cols[timeIdx])
-      if (Number.isFinite(timeSec)) {
-        times.push(timeSec)
-      }
-    }
-    const pairs: [number, number][] = []
-    for (let i = 0; i + 1 < times.length; i += 1) {
-      pairs.push([times[i], times[i + 1]])
-    }
+    const { pairs, truncated } = consecutivePairs(
+      dataLines,
+      delimiter,
+      maxRows,
+      wasFileSliced,
+      (cols) => parseTimeToSeconds(cols[timeIdx])
+    )
     if (pairs.length > 0) {
       return {
         kind: "pairs",
