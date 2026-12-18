@@ -91,12 +91,11 @@ export default function CompareScenarios() {
         scenario: "best" | "real" | "worst",
         signal: AbortSignal,
       ) => getBenchmark({ scenario, sizes, sample_limit: 0 }, signal);
+      // One at a time: parallel requests share the backend CPU and distort each other's timings.
       return run(async (signal) => {
-        const [best, real, worst] = await Promise.all([
-          fetchScenario("best", signal),
-          fetchScenario("real", signal),
-          fetchScenario("worst", signal),
-        ]);
+        const best = await fetchScenario("best", signal);
+        const real = await fetchScenario("real", signal);
+        const worst = await fetchScenario("worst", signal);
         return { best, real, worst };
       }, "Perbandingan gagal karena server tidak merespons dengan benar. Pastikan backend menyala, lalu coba lagi.");
     },

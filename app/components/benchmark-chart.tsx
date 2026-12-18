@@ -78,6 +78,8 @@ export const BenchmarkChart = ({
           />
           <XAxis
             dataKey="size"
+            type="number"
+            domain={["dataMin", "dataMax"]}
             stroke="var(--muted-foreground)"
             fontSize={12}
             tickLine={false}
