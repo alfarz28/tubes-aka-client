@@ -15,11 +15,11 @@ const RECURSIVE_PSEUDOCODE = `function gcd_recursive(a, b):
     return gcd_recursive(b, a mod b)`
 
 export const meta = () => [
-  { title: "Analisis & Kompleksitas Algoritma | Tubes AKA" },
+  { title: "Teori dan Pseudocode | Tubes AKA" },
   {
     name: "description",
     content:
-      "Studi kasus Uber NYC, pseudocode Euclidean Iteratif vs Rekursif, dan analisis kelas kompleksitas waktu serta ruang.",
+      "Pseudocode Euclidean GCD iteratif dan rekursif, serta kompleksitas waktu dan memorinya pada studi kasus Uber NYC.",
   },
 ]
 
@@ -29,12 +29,11 @@ export default function Analysis() {
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Analisis Kompleksitas: Euclidean GCD Iteratif vs Rekursif
+            Teori dan pseudocode
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Ringkasan teori, pseudocode, dan kelas kompleksitas asimtotik untuk
-            studi kasus penyederhanaan rasio jarak antar titik lokasi pada
-            dataset Uber NYC.
+            Kenapa versi iteratif dan rekursif punya kompleksitas waktu yang
+            sama, tapi waktu eksekusinya berbeda.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -42,34 +41,33 @@ export default function Analysis() {
               to="/dashboard?scenario=real"
               className={buttonVariants({ size: "sm" })}
             >
-              Mulai Pengujian
+              Uji dengan data Uber
             </Link>
           <Link
             to="/compare"
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            Bandingkan 3 Skenario
+            Bandingkan 3 kasus
           </Link>
         </div>
       </div>
 
       <section className="rounded-xl border border-border bg-card p-5">
         <h2 className="text-base font-semibold text-foreground">
-          1. Deskripsi Studi Kasus Permasalahan
+          Studi kasus: menyederhanakan rasio jarak
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-          Dataset <code>uber-raw-data-apr14.csv</code> memuat koordinat lokasi
-          penjemputan (latitude, longitude). Dari tiga titik berurutan dibentuk
-          dua jarak dalam satuan meter menggunakan rumus{" "}
-          <strong className="text-foreground">Haversine</strong> (dibulatkan
-          minimal <code>1</code> meter) menjadi pasangan bilangan bulat positif{" "}
-          <code>(a, b)</code> sebanyak 282.257 pasangan unik. Untuk
-          menyederhanakan rasio jarak <code>a : b</code> menjadi bentuk paling
-          sederhana <code>(a / gcd) : (b / gcd)</code>, dicari Faktor
-          Persekutuan Terbesar (FPB/GCD) menggunakan Algoritma Euclidean versi{" "}
-          <strong className="text-foreground">Iteratif</strong> dan{" "}
-          <strong className="text-foreground">Rekursif</strong>, lalu waktu
-          eksekusi murninya diukur dalam skala nanodetik.
+          File <code>uber-raw-data-apr14.csv</code> berisi koordinat titik
+          jemput Uber (lintang dan bujur). Dari setiap tiga titik berurutan,
+          kami hitung dua jarak dalam meter dengan rumus Haversine. Jaraknya
+          dibulatkan, minimal 1 meter. Hasilnya 282.257 pasangan bilangan bulat{" "}
+          <code>(a, b)</code>.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+          Rasio <code>a : b</code> disederhanakan menjadi{" "}
+          <code>(a / FPB) : (b / FPB)</code>. FPB dicari dengan algoritma
+          Euclidean versi iteratif dan rekursif. Waktu eksekusi keduanya
+          diukur dalam nanodetik.
         </p>
       </section>
 
@@ -77,79 +75,78 @@ export default function Analysis() {
         <article className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-[var(--chart-1)]">
-              2A. Algoritma Euclidean Iteratif
+              Euclidean iteratif
             </h2>
             <span className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-              Space: O(1)
+              Memori O(1)
             </span>
           </div>
           <pre className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3.5 font-mono text-xs leading-relaxed text-foreground">
             <code>{ITERATIVE_PSEUDOCODE}</code>
           </pre>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Memperbarui pasangan <code>(a, b)</code> di tempat menggunakan
-            perulangan <code>while</code> sampai <code>b == 0</code>. Tidak ada
-            pembuatan stack frame baru sehingga overhead eksekusi per langkah
-            sangat rendah dan penggunaan memori konstan.
+            Loop <code>while</code> mengganti nilai <code>(a, b)</code> sampai{" "}
+            <code>b == 0</code>. Tidak ada stack frame baru, jadi biaya per
+            langkah kecil dan memorinya tetap.
           </p>
         </article>
 
         <article className="flex flex-col gap-3 rounded-xl border border-border bg-card p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-[var(--chart-2)]">
-              2B. Algoritma Euclidean Rekursif
+              Euclidean rekursif
             </h2>
             <span className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-              Space: O(log m)
+              Memori O(log m)
             </span>
           </div>
           <pre className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3.5 font-mono text-xs leading-relaxed text-foreground">
             <code>{RECURSIVE_PSEUDOCODE}</code>
           </pre>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Memanggil dirinya sendiri dengan argumen <code>(b, a mod b)</code>{" "}
-            hingga mencapai base case <code>b == 0</code>. Meski jumlah operasi
-            modulo sama persis dengan versi iteratif, setiap level rekursi
-            menambah <em>call stack frame</em> dan biaya pemanggilan fungsi.
+            Fungsi memanggil dirinya sendiri dengan <code>(b, a mod b)</code>{" "}
+            sampai <code>b == 0</code>. Jumlah langkah modulonya sama dengan
+            versi iteratif. Bedanya, setiap panggilan menambah satu stack frame
+            dan biaya pemanggilan fungsi.
           </p>
         </article>
       </section>
 
       <section className="rounded-xl border border-border bg-card p-5">
         <h2 className="text-base font-semibold text-foreground">
-          3. Tabel Kelas Kompleksitas Asimtotik (untuk n Pasangan Jarak)
+          Kompleksitas untuk n pasangan
         </h2>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[640px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs font-medium text-muted-foreground">
                 <th scope="col" className="py-2.5 pr-4">
-                  Skenario Uji
+                  Kasus
                 </th>
                 <th scope="col" className="py-2.5 pr-4">
-                  Karakteristik Input
+                  Ciri input
                 </th>
                 <th scope="col" className="py-2.5 pr-4">
-                  Waktu / Pasangan
+                  Waktu per pasangan
                 </th>
                 <th scope="col" className="py-2.5 pr-4">
-                  Waktu Total (n pasangan)
+                  Waktu total
                 </th>
                 <th scope="col" className="py-2.5 pr-4">
-                  Ruang Iteratif
+                  Memori iteratif
                 </th>
                 <th scope="col" className="py-2.5">
-                  Ruang Rekursif
+                  Memori rekursif
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border text-xs sm:text-sm">
               <tr>
                 <td className="py-3 pr-4 font-medium text-foreground">
-                  Best Case (<code>best</code>)
+                  Kasus terbaik
                 </td>
                 <td className="py-3 pr-4 text-muted-foreground">
-                  Kelipatan langsung (<code>a % b == 0</code>), 1 langkah modulo
+                  Saling kelipatan (<code>a % b == 0</code>), 1 langkah modulo
                 </td>
                 <td className="py-3 pr-4 font-mono">Ω(1)</td>
                 <td className="py-3 pr-4 font-mono">Θ(n)</td>
@@ -160,10 +157,10 @@ export default function Analysis() {
               </tr>
               <tr>
                 <td className="py-3 pr-4 font-medium text-foreground">
-                  Average / Real (<code>real</code>)
+                  Data Uber NYC (rata-rata)
                 </td>
                 <td className="py-3 pr-4 text-muted-foreground">
-                  Jarak asli dataset Uber NYC (Haversine)
+                  Jarak asli dari koordinat Uber (Haversine)
                 </td>
                 <td className="py-3 pr-4 font-mono">Θ(log(min(a, b)))</td>
                 <td className="py-3 pr-4 font-mono">Θ(n log m)</td>
@@ -176,11 +173,11 @@ export default function Analysis() {
               </tr>
               <tr>
                 <td className="py-3 pr-4 font-medium text-foreground">
-                  Worst Case (<code>worst</code>)
+                  Kasus terburuk
                 </td>
                 <td className="py-3 pr-4 text-muted-foreground">
-                  Bilangan Fibonacci berurutan dekat batas u64 (Teorema Lamé,
-                  ~90 langkah)
+                  Bilangan Fibonacci berurutan mendekati batas u64 (Teorema
+                  Lamé, sekitar 90 langkah)
                 </td>
                 <td className="py-3 pr-4 font-mono">O(log M)</td>
                 <td className="py-3 pr-4 font-mono">O(n log M)</td>
@@ -198,43 +195,36 @@ export default function Analysis() {
 
       <section className="rounded-xl border border-border bg-card p-5">
         <h2 className="text-base font-semibold text-foreground">
-          4. Inti Argumen Perbandingan Efisiensi
+          Mana yang lebih efisien?
         </h2>
-        <ul className="mt-2.5 list-disc space-y-2 pl-5 text-sm leading-relaxed text-muted-foreground">
-          <li>
-            <strong className="text-foreground">
-              Kelas waktu asimtotik identik:
-            </strong>{" "}
-            keduanya melakukan urutan operasi modulo yang sama persis, sehingga
-            kompleksitas waktunya sama-sama <code>O(n log m)</code>.
-          </li>
-          <li>
-            <strong className="text-foreground">
-              Pembeda nyata ada di konstanta &amp; kompleksitas ruang:
-            </strong>{" "}
-            di Python (yang tidak menerapkan <em>tail-call optimization</em>),
-            versi rekursif harus mengalokasikan stack frame pada setiap langkah
-            sebesar <code>O(log m)</code>. Akibatnya kurva running time rekursif
-            berada di atas iteratif, paling kontras pada skenario{" "}
-            <code>worst</code> (~90 kedalaman rekursi per pasangan) dan{" "}
+        <div className="mt-2.5 space-y-2 text-sm leading-relaxed text-muted-foreground">
+          <p>
+            Dari sisi waktu, keduanya sama. Urutan operasi modulonya persis
+            sama, jadi kompleksitas waktunya sama-sama <code>O(n log m)</code>.
+          </p>
+          <p>
+            Bedanya ada di konstanta dan memori. Python tidak punya{" "}
+            <em>tail-call optimization</em>, jadi versi rekursif membuat stack
+            frame di setiap langkah, total <code>O(log m)</code>. Karena itu
+            kurva rekursif selalu di atas iteratif. Selisihnya paling jelas di
+            kasus terburuk (sekitar 90 level rekursi per pasangan) dan saat{" "}
             <code>n</code> besar.
-          </li>
-          <li>
+          </p>
+          <p>
+            Pada <code>n</code> kecil (10 atau kurang), selisihnya hanya
+            beberapa nanodetik. Noise dari CPU atau timer bisa membuat urutannya
+            sesekali terbalik. Tren yang sebenarnya mulai terlihat dari{" "}
+            <code>n</code> = 100.
+          </p>
+          <p>
+            Untuk memproses data lokasi dalam jumlah besar,{" "}
             <strong className="text-foreground">
-              Catatan pada n sangat kecil (n &lt;= 10):
-            </strong>{" "}
-            selisih waktu berada di skala nanodetik sehingga fluktuasi CPU atau{" "}
-            <em>timer noise</em> dapat membuat urutan sesaat berbalik. Tren
-            sebenarnya terlihat jelas mulai <code>n &gt;= 100</code>.
-          </li>
-          <li>
-            <strong className="text-foreground">Kesimpulan pemilihan:</strong>{" "}
-            untuk pemrosesan batch dataset lokasi berskala besar,{" "}
-            <strong>Euclidean Iteratif</strong> lebih tepat karena memiliki
-            waktu eksekusi lebih cepat secara konsisten dan memori konstan{" "}
+              Euclidean iteratif adalah pilihan yang lebih tepat
+            </strong>
+            : waktunya konsisten lebih cepat dan memorinya tetap{" "}
             <code>O(1)</code>.
-          </li>
-        </ul>
+          </p>
+        </div>
       </section>
     </div>
   )

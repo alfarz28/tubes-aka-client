@@ -59,7 +59,7 @@ export const BenchmarkChart = ({
   if (!mounted) {
     return (
       <div className="flex h-80 w-full items-center justify-center rounded-lg border border-border bg-muted/20 text-sm text-muted-foreground">
-        Menyiapkan grafik running time...
+        Menyiapkan grafik...
       </div>
     )
   }
@@ -84,7 +84,7 @@ export const BenchmarkChart = ({
             axisLine={{ stroke: "var(--border)" }}
             tickFormatter={(v: number) => v.toLocaleString("id-ID")}
             label={{
-              value: "Ukuran Input (n)",
+              value: "Ukuran data (n)",
               position: "insideBottom",
               offset: -14,
               fill: "var(--muted-foreground)",
@@ -125,7 +125,7 @@ export const BenchmarkChart = ({
               marginBottom: "4px",
             }}
             labelFormatter={(label) =>
-              `Ukuran Input n = ${Number(label).toLocaleString("id-ID")}`
+              `n = ${Number(label).toLocaleString("id-ID")}`
             }
             formatter={(value, name) => [
               formatNumber(Number(value), unit),

@@ -3,13 +3,10 @@ import { Link, useSearchParams } from "react-router";
 import {
   AlertCircleIcon,
   DownloadIcon,
-  FileSpreadsheetIcon,
   InfoIcon,
   PlayIcon,
   RefreshCwIcon,
   SquareIcon,
-  UploadIcon,
-  XIcon,
 } from "lucide-react";
 
 import {
@@ -27,17 +24,22 @@ import {
   type TimeUnit,
   type YAxisScale,
 } from "~/components/benchmark-chart";
+import {
+  CsvUploadPanel,
+  type UploadedCsv,
+} from "~/components/csv-upload-panel";
+import { ResultsTable } from "~/components/results-table";
+import { SamplesTable } from "~/components/samples-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Skeleton } from "~/components/ui/skeleton";
-import { ApiError, isRequestCanceled } from "~/lib/api-handler";
-import { parseCsvFile, type ParsedCsvData } from "~/lib/parse-csv";
+import { useBenchmarkRequest } from "~/hooks/use-benchmark-request";
+import { downloadCsv, formatTime } from "~/lib/format";
 
 type CustomSourceMode = "upload" | "pairs" | "coords" | "file";
 type ResultTab = "overview" | "chart" | "results" | "samples";
 
 const DEFAULT_SIZES = "10,100,1000,5000,10000";
-const PDF_EXAMPLE_SIZES = "1,10,20,100,500,1000,5000,10000";
 const FULL_DATASET_SIZES = "1000,10000,50000,100000,all";
 const DEFAULT_SAMPLE_LIMIT = "10";
 
@@ -68,43 +70,38 @@ const SCENARIO_META: Record<
   BenchmarkScenario,
   {
     label: string;
-    badge: string;
     timeClass: string;
     spaceClass: string;
     description: string;
   }
 > = {
   real: {
-    label: "Data Asli (Uber NYC)",
-    badge: "Kasus Rata-rata • Θ(n log m)",
+    label: "Data Uber NYC",
     timeClass: "Θ(n log(min(a, b)))",
     spaceClass: "Iteratif O(1) vs Rekursif O(log m)",
     description:
-      "Menguji pasangan jarak perjalanan nyata dari dataset Uber NYC (282.257 pasangan jarak).",
+      "Pasangan jarak antar titik jemput Uber di New York, April 2014. Totalnya 282.257 pasangan.",
   },
   best: {
-    label: "Kasus Terbaik",
-    badge: "Best Case • Θ(n)",
+    label: "Kasus terbaik",
     timeClass: "Ω(1) per pasangan • Θ(n) total",
     spaceClass: "Iteratif O(1) vs Rekursif O(1)",
     description:
-      "Pasangan jarak kelipatan langsung sehingga perhitungan FPB selesai dalam 1 langkah.",
+      "Setiap pasangan saling kelipatan, jadi FPB ketemu dalam 1 langkah modulo.",
   },
   worst: {
-    label: "Kasus Terburuk",
-    badge: "Worst Case • O(n log M)",
+    label: "Kasus terburuk",
     timeClass: "O(n log M) (~90 langkah/pasangan)",
     spaceClass: "Iteratif O(1) vs Rekursif O(log M)",
     description:
-      "Pasangan bilangan Fibonacci besar (Teorema Lamé) yang memicu langkah modulo terbanyak.",
+      "Pasangan bilangan Fibonacci besar. Menurut Teorema Lamé, ini butuh langkah modulo paling banyak.",
   },
   custom: {
-    label: "Data Sendiri",
-    badge: "Uji Data Kustom",
-    timeClass: "Bergantung distribusi data (Ω(n) s.d. O(n log M))",
+    label: "Data sendiri",
+    timeClass: "Tergantung data, antara Ω(n) dan O(n log M)",
     spaceClass: "Iteratif O(1) vs Rekursif O(log m)",
     description:
-      "Uji algoritma menggunakan file CSV dari perangkatmu, daftar pasangan jarak, atau titik koordinat sendiri.",
+      "Uji dengan file CSV, daftar pasangan angka, atau titik koordinat milikmu.",
   },
 };
 
@@ -139,13 +136,6 @@ const isValidCustomMode = (value: string | null): value is CustomSourceMode =>
   value === "coords" ||
   value === "file";
 
-const formatTime = (ns: number, us: number, unit: TimeUnit): string => {
-  if (unit === "ns") {
-    return `${ns.toLocaleString("id-ID")} ns`;
-  }
-  return `${us.toLocaleString("id-ID", { maximumFractionDigits: 3 })} µs`;
-};
-
 const buildAutoSizes = (totalPairs: number): string => {
   if (totalPairs <= 1) return "1";
   if (totalPairs <= 5) {
@@ -173,7 +163,7 @@ const parseSampleLimit = (raw: string): SampleLimit => {
   if (trimmed === "all" || trimmed === "semua") return "all";
   const num = Number(trimmed);
   if (!trimmed || !Number.isInteger(num) || num < 0) {
-    throw new Error('Jumlah contoh rasio harus angka 0 ke atas atau "all".');
+    throw new Error('Jumlah contoh FPB harus angka 0 atau lebih, atau "all".');
   }
   return num;
 };
@@ -190,7 +180,7 @@ const parsePostSizes = (raw: string): number[] | undefined => {
     const n = Number(part);
     if (!Number.isInteger(n) || n <= 0) {
       throw new Error(
-        `Jumlah data uji harus berupa bilangan bulat positif (ditemukan: "${part}").`,
+        `Ukuran data harus bilangan bulat positif. "${part}" tidak valid.`,
       );
     }
     return n;
@@ -207,12 +197,12 @@ const parseNumberTuples = (
     parsed = JSON.parse(raw);
   } catch {
     throw new Error(
-      `Format daftar ${label} belum valid. Pastikan menggunakan tanda kurung siku seperti [[1200, 800], [500, 125]].`,
+      `Format ${label} belum benar. Tulis seperti ini: [[1200, 800], [500, 125]].`,
     );
   }
   if (!Array.isArray(parsed) || parsed.length < minItems) {
     throw new Error(
-      `Daftar ${label} membutuhkan minimal ${minItems} baris data.`,
+      `Daftar ${label} perlu minimal ${minItems} baris.`,
     );
   }
   return parsed.map((item, idx) => {
@@ -225,188 +215,45 @@ const parseNumberTuples = (
       Number.isNaN(item[1])
     ) {
       throw new Error(
-        `Baris ke-${idx + 1} pada ${label} harus berisi sepasang angka [a, b].`,
+        `Baris ke-${idx + 1} pada ${label} harus berupa sepasang angka, misalnya [1200, 800].`,
       );
     }
     return [item[0], item[1]];
   });
 };
 
-const downloadResultsCsv = (response: BenchmarkResponse) => {
-  const header = [
-    "size",
-    "iterative_ns",
-    "recursive_ns",
-    "iterative_us",
-    "recursive_us",
-    "ratio_recursive_per_iterative",
-  ];
-  const rows = response.results.map((r) => {
-    const ratio =
-      r.iterative_ns > 0 ? (r.recursive_ns / r.iterative_ns).toFixed(4) : "";
-    return [
+const downloadResultsCsv = (response: BenchmarkResponse) =>
+  downloadCsv(
+    `benchmark-${response.scenario}.csv`,
+    [
+      "size",
+      "iterative_ns",
+      "recursive_ns",
+      "iterative_us",
+      "recursive_us",
+      "ratio_recursive_per_iterative",
+    ],
+    response.results.map((r) => [
       r.size,
       r.iterative_ns,
       r.recursive_ns,
       r.iterative_us,
       r.recursive_us,
-      ratio,
-    ].join(",");
-  });
-  const csv = [header.join(","), ...rows].join("\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `benchmark-${response.scenario}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
-};
-
-const ResultsTable = ({
-  results,
-  unit,
-  algorithm,
-}: {
-  results: BenchmarkPoint[];
-  unit: TimeUnit;
-  algorithm: AlgorithmFilter;
-}) => {
-  const showIter = algorithm === "both" || algorithm === "iterative";
-  const showRec = algorithm === "both" || algorithm === "recursive";
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="hidden overflow-x-auto md:block">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-border text-xs font-medium text-muted-foreground">
-              <th scope="col" className="py-2.5 pr-4">
-                Ukuran Input (n)
-              </th>
-              {showIter && (
-                <th scope="col" className="py-2.5 pr-4 text-right">
-                  Iteratif ({unit === "us" ? "µs" : "ns"})
-                </th>
-              )}
-              {showRec && (
-                <th scope="col" className="py-2.5 pr-4 text-right">
-                  Rekursif ({unit === "us" ? "µs" : "ns"})
-                </th>
-              )}
-              {algorithm === "both" && (
-                <>
-                  <th scope="col" className="py-2.5 pr-4 text-right">
-                    Selisih (Rek - Iter)
-                  </th>
-                  <th scope="col" className="py-2.5 text-right">
-                    Rasio (Rek / Iter)
-                  </th>
-                </>
-              )}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {results.map((row) => {
-              const diffNs = row.recursive_ns - row.iterative_ns;
-              const diffUs = row.recursive_us - row.iterative_us;
-              const ratio =
-                row.iterative_ns > 0
-                  ? row.recursive_ns / row.iterative_ns
-                  : null;
-
-              return (
-                <tr key={row.size} className="hover:bg-muted/30">
-                  <td className="py-2.5 pr-4 font-medium tabular-nums">
-                    {row.size.toLocaleString("id-ID")}
-                  </td>
-                  {showIter && (
-                    <td className="py-2.5 pr-4 text-right tabular-nums text-[var(--chart-1)]">
-                      {formatTime(row.iterative_ns, row.iterative_us, unit)}
-                    </td>
-                  )}
-                  {showRec && (
-                    <td className="py-2.5 pr-4 text-right tabular-nums text-[var(--chart-2)]">
-                      {formatTime(row.recursive_ns, row.recursive_us, unit)}
-                    </td>
-                  )}
-                  {algorithm === "both" && (
-                    <>
-                      <td className="py-2.5 pr-4 text-right tabular-nums text-muted-foreground">
-                        {diffNs >= 0 ? "+" : ""}
-                        {formatTime(diffNs, diffUs, unit)}
-                      </td>
-                      <td className="py-2.5 text-right font-medium tabular-nums">
-                        {ratio !== null
-                          ? `${ratio.toLocaleString("id-ID", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}x`
-                          : "N/A"}
-                      </td>
-                    </>
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      <ul className="flex flex-col gap-2.5 md:hidden">
-        {results.map((row) => {
-          const ratio =
-            row.iterative_ns > 0 ? row.recursive_ns / row.iterative_ns : null;
-          return (
-            <li
-              key={row.size}
-              className="rounded-lg border border-border bg-muted/20 p-3 text-xs"
-            >
-              <div className="flex items-center justify-between font-medium text-foreground">
-                <span>n = {row.size.toLocaleString("id-ID")}</span>
-                {algorithm === "both" && (
-                  <span className="tabular-nums">
-                    {ratio !== null ? `${ratio.toFixed(2)}x` : "N/A"}
-                  </span>
-                )}
-              </div>
-              <dl className="mt-2 grid grid-cols-2 gap-2 border-t border-border pt-2">
-                {showIter && (
-                  <div>
-                    <dt className="text-muted-foreground">Iteratif</dt>
-                    <dd className="font-medium tabular-nums text-[var(--chart-1)]">
-                      {formatTime(row.iterative_ns, row.iterative_us, unit)}
-                    </dd>
-                  </div>
-                )}
-                {showRec && (
-                  <div>
-                    <dt className="text-muted-foreground">Rekursif</dt>
-                    <dd className="font-medium tabular-nums text-[var(--chart-2)]">
-                      {formatTime(row.recursive_ns, row.recursive_us, unit)}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+      r.iterative_ns > 0 ? (r.recursive_ns / r.iterative_ns).toFixed(4) : "",
+    ]),
   );
-};
 
 export const meta = () => [
-  { title: "Euclidean GCD Benchmark | Tubes AKA" },
+  { title: "Uji Euclidean GCD | Tubes AKA" },
   {
     name: "description",
     content:
-      "Perbandingan Algoritma Euclidean Iteratif vs Rekursif pada dataset jarak Uber NYC.",
+      "Bandingkan waktu eksekusi Euclidean GCD iteratif dan rekursif pada data jarak Uber NYC.",
   },
 ];
 
 export default function Dashboard() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
 
   const urlScenario = searchParams.get("scenario");
   const scenario: BenchmarkScenario = isValidScenario(urlScenario)
@@ -426,17 +273,7 @@ export default function Dashboard() {
   const [customMode, setCustomMode] = React.useState<CustomSourceMode>(
     isValidCustomMode(urlMode) ? urlMode : "upload",
   );
-  const [uploadedFileName, setUploadedFileName] = React.useState<string | null>(
-    null,
-  );
-  const [uploadedFileSizeKb, setUploadedFileSizeKb] = React.useState<
-    number | null
-  >(null);
-  const [uploadedCsv, setUploadedCsv] = React.useState<ParsedCsvData | null>(
-    null,
-  );
-  const [isDraggingCsv, setIsDraggingCsv] = React.useState(false);
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [uploaded, setUploaded] = React.useState<UploadedCsv | null>(null);
   const [pairsJson, setPairsJson] = React.useState(EXAMPLE_PAIRS_JSON);
   const [coordsJson, setCoordsJson] = React.useState(EXAMPLE_COORDS_JSON);
   const [csvFile, setCsvFile] = React.useState("uber-raw-data-apr14.csv");
@@ -446,32 +283,16 @@ export default function Dashboard() {
   const [yScale, setYScale] = React.useState<YAxisScale>("linear");
   const [activeTab, setActiveTab] = React.useState<ResultTab>("overview");
 
-  const [data, setData] = React.useState<BenchmarkResponse | null>(null);
-  const [isLoading, setIsLoading] = React.useState(false);
-  const [elapsedSec, setElapsedSec] = React.useState(0);
-  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
-
-  const abortRef = React.useRef<AbortController | null>(null);
-
-  const cancelActiveRequest = React.useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
-    setIsLoading(false);
-  }, []);
-
-  React.useEffect(() => {
-    if (!isLoading) {
-      setElapsedSec(0);
-      return;
-    }
-    const started = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - started) / 1000));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [isLoading]);
+  const {
+    data,
+    isLoading,
+    elapsedSec,
+    errorMsg,
+    setErrorMsg,
+    run,
+    fail,
+    cancel: cancelActiveRequest,
+  } = useBenchmarkRequest<BenchmarkResponse>();
 
   const executeGet = React.useCallback(
     async (
@@ -480,154 +301,51 @@ export default function Dashboard() {
       targetSampleLimit: string,
       targetFile?: string,
     ) => {
-      cancelActiveRequest();
-      setErrorMsg(null);
-
       let parsedLimit: SampleLimit;
       try {
         parsedLimit = parseSampleLimit(targetSampleLimit);
       } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : "Parameter tidak valid.",
-        );
+        fail(err instanceof Error ? err.message : "Parameter tidak valid.");
         return;
       }
 
       const trimmedSizes = targetSizes.trim();
       if (!trimmedSizes) {
-        setErrorMsg(
-          'Masukkan minimal satu jumlah data uji (contoh: "1,10,20,100,1000,10000").',
+        fail(
+          'Isi minimal satu ukuran data, misalnya "10,100,1000".',
         );
         return;
       }
 
       if (targetScenario === "custom" && !targetFile?.trim()) {
-        setErrorMsg("Masukkan nama file dataset CSV terlebih dahulu.");
+        fail("Isi nama file CSV di server dulu.");
         return;
       }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setIsLoading(true);
-
-      try {
-        const response = await getBenchmark(
-          {
-            scenario: targetScenario,
-            sizes: trimmedSizes,
-            sample_limit: parsedLimit,
-            file: targetScenario === "custom" ? targetFile?.trim() : undefined,
-          },
-          controller.signal,
-        );
-        setData(response);
-      } catch (err) {
-        if (isRequestCanceled(err)) {
-          return;
-        }
-        if (err instanceof ApiError) {
-          setErrorMsg(err.message);
-        } else {
-          setErrorMsg(
-            "Pengujian tidak dapat diproses saat ini. Silakan coba lagi.",
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          setIsLoading(false);
-        }
-      }
+      return run(
+        (signal) =>
+          getBenchmark(
+            {
+              scenario: targetScenario,
+              sizes: trimmedSizes,
+              sample_limit: parsedLimit,
+              file: targetScenario === "custom" ? targetFile?.trim() : undefined,
+            },
+            signal,
+          ),
+        "Pengujian gagal karena server tidak merespons dengan benar. Pastikan backend menyala, lalu coba lagi.",
+      );
     },
-    [cancelActiveRequest],
+    [fail, run],
   );
 
-  const processCsvFile = async (file: File) => {
-    setErrorMsg(null);
-    const isCsv =
-      file.name.toLowerCase().endsWith(".csv") ||
-      file.type === "text/csv" ||
-      file.type === "application/vnd.ms-excel";
-
-    if (!isCsv) {
-      setErrorMsg("Format file tidak didukung. Gunakan file berekstensi .csv.");
-      return;
-    }
-
-    try {
-      const parsed = await parseCsvFile(file);
-      const estimatedPairs =
-        parsed.kind === "coords"
-          ? Math.max(1, parsed.data.length - 2)
-          : parsed.data.length;
-      setUploadedFileName(file.name);
-      setUploadedFileSizeKb(Math.max(1, Math.round(file.size / 1024)));
-      setUploadedCsv(parsed);
-      setCustomSizesInput(buildAutoSizes(estimatedPairs));
-      setSampleLimitInput("10");
-    } catch (err) {
-      setUploadedFileName(null);
-      setUploadedFileSizeKb(null);
-      setUploadedCsv(null);
-      setErrorMsg(
-        err instanceof Error ? err.message : "Gagal membaca file CSV.",
-      );
-    }
-  };
-
-  const handleCsvFileChange = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    await processCsvFile(file);
-  };
-
-  const handleCsvDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    if (isLoading) return;
-    event.dataTransfer.dropEffect = "copy";
-    if (!isDraggingCsv) {
-      setIsDraggingCsv(true);
-    }
-  };
-
-  const handleCsvDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      setIsDraggingCsv(false);
-    }
-  };
-
-  const handleCsvDrop = async (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setIsDraggingCsv(false);
-    if (isLoading) return;
-    const file = event.dataTransfer.files?.[0];
-    if (!file) return;
-    await processCsvFile(file);
-  };
-
-  const handleClearUploadedFile = () => {
-    setUploadedFileName(null);
-    setUploadedFileSizeKb(null);
-    setUploadedCsv(null);
-    setErrorMsg(null);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
-
   const executeCustom = React.useCallback(async () => {
-    cancelActiveRequest();
-    setErrorMsg(null);
-
     let parsedLimit: SampleLimit;
     try {
       parsedLimit = parseSampleLimit(sampleLimitInput);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Jumlah contoh rasio tidak valid.",
+      fail(
+        err instanceof Error ? err.message : "Jumlah contoh FPB tidak valid.",
       );
       return;
     }
@@ -641,9 +359,10 @@ export default function Dashboard() {
     try {
       const parsedSizes = parsePostSizes(customSizesInput);
       if (customMode === "upload") {
-        if (!uploadedCsv) {
-          throw new Error("Pilih atau tarik file CSV terlebih dahulu.");
+        if (!uploaded) {
+          throw new Error("Pilih file CSV dulu.");
         }
+        const uploadedCsv = uploaded.csv;
         payload =
           uploadedCsv.kind === "coords"
             ? {
@@ -658,7 +377,7 @@ export default function Dashboard() {
               };
       } else if (customMode === "pairs") {
         payload = {
-          pairs: parseNumberTuples(pairsJson, "pasangan jarak", 1),
+          pairs: parseNumberTuples(pairsJson, "pasangan angka", 1),
           ...(parsedSizes ? { sizes: parsedSizes } : {}),
           sample_limit: parsedLimit,
         };
@@ -670,45 +389,28 @@ export default function Dashboard() {
         };
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Data masukan belum valid.",
+      fail(
+        err instanceof Error ? err.message : "Data yang diisi belum valid.",
       );
       return;
     }
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setIsLoading(true);
-
-    try {
-      const response = await postBenchmark(payload, controller.signal);
-      setData(response);
-    } catch (err) {
-      if (isRequestCanceled(err)) {
-        return;
-      }
-      if (err instanceof ApiError) {
-        setErrorMsg(err.message);
-      } else {
-        setErrorMsg("Pengujian data kustom belum berhasil. Silakan coba lagi.");
-      }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-        setIsLoading(false);
-      }
-    }
+    return run(
+      (signal) => postBenchmark(payload, signal),
+      "Pengujian data sendiri gagal. Pastikan backend menyala, lalu coba lagi.",
+    );
   }, [
-    cancelActiveRequest,
     coordsJson,
     csvFile,
     customMode,
     customSizesInput,
     executeGet,
+    fail,
     pairsJson,
+    run,
     sampleLimitInput,
     sizesInput,
-    uploadedCsv,
+    uploaded,
   ]);
 
   React.useEffect(() => {
@@ -753,25 +455,6 @@ export default function Dashboard() {
     cancelActiveRequest,
   ]);
 
-  const handleSelectScenario = (next: BenchmarkScenario) => {
-    cancelActiveRequest();
-    const nextParams = new URLSearchParams();
-    nextParams.set("scenario", next);
-    if (next === "custom") {
-      nextParams.set("mode", customMode);
-    }
-    setSearchParams(nextParams);
-  };
-
-  const appendSizeToken = (token: string) => {
-    const current = sizesInput
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (current.includes(token)) return;
-    setSizesInput([...current, token].join(","));
-  };
-
   const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isLoading) return;
@@ -805,34 +488,24 @@ export default function Dashboard() {
     return total / stable.length;
   }, [data]);
 
-  const showAllSampleWarning =
-    sampleLimitInput.trim().toLowerCase() === "all" &&
-    (sizesInput.toLowerCase().includes("all") ||
-      sizesInput.includes("10000") ||
-      sizesInput.includes("50000") ||
-      sizesInput.includes("100000"));
-
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-            Perbandingan Euclidean GCD: Iteratif vs Rekursif
+            {SCENARIO_META[scenario].label}
           </h1>
           <p className="mt-0.5 text-sm text-muted-foreground">
             {SCENARIO_META[scenario].description}
           </p>
         </div>
-        <span className="rounded-md border border-border bg-muted/50 px-2.5 py-1 text-xs font-medium text-muted-foreground">
-          {SCENARIO_META[scenario].badge}
-        </span>
       </div>
 
       {/* 3 Kartu Ringkasan */}
       <div className="grid auto-rows-min gap-4 md:grid-cols-3">
         <section className="flex flex-col justify-between rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">
-            Total Pasangan Data
+            Pasangan data tersedia
           </div>
           {isLoading && !data ? (
             <div className="mt-3 space-y-2">
@@ -853,7 +526,7 @@ export default function Dashboard() {
             </div>
           ) : (
             <p className="mt-2 text-sm text-muted-foreground">
-              Klik Mulai Pengujian untuk memuat data.
+              Muncul setelah pengujian selesai.
             </p>
           )}
         </section>
@@ -861,8 +534,8 @@ export default function Dashboard() {
         <section className="flex flex-col justify-between rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">
             {largestPoint
-              ? `Waktu Eksekusi Terbesar (n = ${largestPoint.size.toLocaleString("id-ID")})`
-              : "Waktu Eksekusi Terbesar"}
+              ? `Waktu pada n = ${largestPoint.size.toLocaleString("id-ID")}`
+              : "Waktu pada n terbesar"}
           </div>
           {isLoading && !data ? (
             <div className="mt-3 space-y-2">
@@ -898,7 +571,7 @@ export default function Dashboard() {
             </div>
           ) : (
             <p className="mt-2 text-sm text-muted-foreground">
-              Belum ada pengukuran.
+              Muncul setelah pengujian selesai.
             </p>
           )}
         </section>
@@ -906,10 +579,10 @@ export default function Dashboard() {
         <section className="flex flex-col justify-between rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">
             {algorithm === "both"
-              ? "Perbandingan Kecepatan (Rekursif vs Iteratif)"
+              ? "Waktu rekursif dibanding iteratif"
               : algorithm === "iterative"
-                ? "Kompleksitas Ruang Iteratif"
-                : "Kompleksitas Ruang Rekursif"}
+                ? "Memori iteratif"
+                : "Memori rekursif"}
           </div>
           {isLoading && !data ? (
             <div className="mt-3 space-y-2">
@@ -922,7 +595,7 @@ export default function Dashboard() {
                 O(1)
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Menggunakan loop konstan tanpa alokasi call stack tambahan.
+                Cukup satu loop, tanpa stack frame tambahan.
               </p>
             </div>
           ) : algorithm === "recursive" ? (
@@ -931,7 +604,7 @@ export default function Dashboard() {
                 O(log m)
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Setiap pemanggilan gcd(b, a % b) menambah stack frame baru.
+                Setiap panggilan gcd(b, a % b) menambah satu stack frame.
               </p>
             </div>
           ) : speedupRatio !== null && largestPoint ? (
@@ -945,15 +618,15 @@ export default function Dashboard() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {largestPoint.size <= 10
-                  ? "Pada n <= 10, fluktuasi nanodetik (timer noise) wajar terjadi."
+                  ? "Pada n kecil (10 atau kurang), selisih nanodetik mudah terganggu noise timer."
                   : speedupRatio >= 1
-                    ? "Rekursif lebih lambat akibat overhead call stack O(log m)."
-                    : "Performa kedua algoritma sangat berdekatan pada uji ini."}
+                    ? "Rekursif lebih lambat karena setiap panggilan fungsi menambah stack frame."
+                    : "Pada uji ini kecepatan keduanya hampir sama."}
               </p>
             </div>
           ) : (
             <p className="mt-2 text-sm text-muted-foreground">
-              Menunggu hasil benchmark.
+              Muncul setelah pengujian selesai.
             </p>
           )}
         </section>
@@ -970,16 +643,16 @@ export default function Dashboard() {
               id="parameter-benchmark-heading"
               className="text-sm font-semibold text-foreground"
             >
-              Algoritma:
+              Tampilkan:
             </h2>
             <div
               role="group"
-              aria-label="Pilih algoritma yang ditampilkan"
+              aria-label="Algoritma yang ditampilkan"
               className="flex flex-wrap gap-1.5"
             >
               {(
                 [
-                  { id: "both", label: "Keduanya (Perbandingan)" },
+                  { id: "both", label: "Keduanya" },
                   { id: "iterative", label: "Iteratif" },
                   { id: "recursive", label: "Rekursif" },
                 ] as const
@@ -999,30 +672,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">
-              Skenario:
-            </span>
-            <div
-              role="group"
-              aria-label="Pilih skenario benchmark"
-              className="flex flex-wrap gap-1.5"
-            >
-              {(["real", "best", "worst", "custom"] as const).map((item) => (
-                <Button
-                  key={item}
-                  type="button"
-                  size="sm"
-                  variant={scenario === item ? "secondary" : "outline"}
-                  aria-pressed={scenario === item}
-                  onClick={() => handleSelectScenario(item)}
-                  className="min-h-11 md:min-h-8"
-                >
-                  {SCENARIO_META[item].label}
-                </Button>
-              ))}
-            </div>
-          </div>
         </div>
 
         <form onSubmit={handleFormSubmit} className="mt-4 flex flex-col gap-4">
@@ -1035,22 +684,16 @@ export default function Dashboard() {
                       htmlFor="benchmark-sizes"
                       className="text-xs font-medium text-foreground"
                     >
-                      Jumlah Data Uji (n), pisahkan dengan koma
+                      Ukuran data (n)
                     </label>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setSizesInput(PDF_EXAMPLE_SIZES)}
-                        className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                      >
-                        (1..10.000)
-                      </button>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-muted-foreground">Isi cepat:</span>
                       <button
                         type="button"
                         onClick={() => setSizesInput(DEFAULT_SIZES)}
                         className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
                       >
-                        Standar
+                        Bawaan
                       </button>
                       <button
                         type="button"
@@ -1060,7 +703,7 @@ export default function Dashboard() {
                         }}
                         className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
                       >
-                        Skala Penuh
+                        Semua data (lebih lama)
                       </button>
                     </div>
                   </div>
@@ -1072,6 +715,10 @@ export default function Dashboard() {
                     disabled={isLoading}
                     className="tabular-nums"
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Isi angka berapa saja, pisahkan dengan koma. Tulis{" "}
+                    <code>all</code> untuk memakai semua data.
+                  </p>
                 </div>
 
                 <div className="flex flex-col gap-1.5">
@@ -1079,7 +726,7 @@ export default function Dashboard() {
                     htmlFor="benchmark-sample-limit"
                     className="text-xs font-medium text-foreground"
                   >
-                    Jumlah Contoh Rasio
+                    Contoh FPB ditampilkan
                   </label>
                   <Input
                     id="benchmark-sample-limit"
@@ -1099,8 +746,8 @@ export default function Dashboard() {
                   >
                     <PlayIcon aria-hidden="true" />
                     {isLoading
-                      ? `Mengukur (${elapsedSec} dtk)...`
-                      : "Mulai Pengujian"}
+                      ? `Mengukur (${elapsedSec} detik)`
+                      : "Mulai pengujian"}
                   </Button>
                   {isLoading && (
                     <Button
@@ -1116,33 +763,19 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-muted-foreground">Tambah cepat n:</span>
-                {["1", "20", "500", "25000", "50000", "all"].map((token) => (
-                  <button
-                    key={token}
-                    type="button"
-                    disabled={isLoading}
-                    onClick={() => appendSizeToken(token)}
-                    className="rounded-md border border-border bg-muted/40 px-2 py-1 tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-                  >
-                    +{token}
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">
-                  Pilih sumber data:
+                  Sumber data:
                 </span>
                 {(
                   [
-                    { id: "upload", label: "Unggah File CSV" },
-                    { id: "pairs", label: "Pasangan Jarak" },
-                    { id: "coords", label: "Titik Koordinat" },
-                    { id: "file", label: "Dataset CSV Bawaan" },
+                    { id: "upload", label: "Unggah CSV" },
+                    { id: "pairs", label: "Ketik pasangan angka" },
+                    { id: "coords", label: "Ketik koordinat" },
+                    { id: "file", label: "File di server" },
                   ] as const
                 ).map((mode) => (
                   <Button
@@ -1161,126 +794,22 @@ export default function Dashboard() {
               </div>
 
               {customMode === "upload" && (
-                <div className="flex flex-col gap-2">
-                  <label
-                    htmlFor="upload-csv-file"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    Unggah File CSV (.csv)
-                  </label>
-                  <div
-                    onDragOver={handleCsvDragOver}
-                    onDragLeave={handleCsvDragLeave}
-                    onDrop={(e) => void handleCsvDrop(e)}
-                    className={`flex flex-col gap-3 rounded-lg border-2 border-dashed p-5 transition-colors ${
-                      isDraggingCsv
-                        ? "border-[var(--chart-1)] bg-accent/60"
-                        : "border-input bg-muted/20 hover:border-ring/70"
-                    }`}
-                  >
-                    <input
-                      ref={fileInputRef}
-                      id="upload-csv-file"
-                      type="file"
-                      accept=".csv,text/csv"
-                      disabled={isLoading}
-                      onChange={(e) => void handleCsvFileChange(e)}
-                      className="sr-only"
-                    />
-                    <div className="flex flex-col items-center justify-center gap-2 text-center">
-                      <UploadIcon
-                        className={`size-6 ${
-                          isDraggingCsv
-                            ? "text-[var(--chart-1)]"
-                            : "text-muted-foreground"
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <p className="text-sm font-medium text-foreground">
-                        {isDraggingCsv
-                          ? "Lepaskan file CSV di sini"
-                          : "Tarik & lepaskan file .csv ke area ini"}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        atau pilih langsung dari perangkatmu
-                      </p>
-                      <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          disabled={isLoading}
-                          onClick={() => fileInputRef.current?.click()}
-                          className="min-h-11 md:min-h-8"
-                        >
-                          <UploadIcon aria-hidden="true" />
-                          {uploadedFileName
-                            ? "Ganti File CSV"
-                            : "Pilih File CSV"}
-                        </Button>
-                        {uploadedFileName && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={handleClearUploadedFile}
-                            disabled={isLoading}
-                            className="min-h-11 md:min-h-8"
-                          >
-                            <XIcon aria-hidden="true" />
-                            Hapus File
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-
-                    <p className="text-center text-xs text-muted-foreground">
-                      Mendukung berbagai format CSV dataset transportasi:
-                      koordinat (<code>Lat, Lon</code> /{" "}
-                      <code>start_lat, start_lng</code>), kolom angka (
-                      <code>trips</code>, <code>vehicles</code>,{" "}
-                      <code>locationID</code>, <code>a, b</code>,{" "}
-                      <code>distance</code>), serta data alamat &amp; waktu
-                      perjalanan.
-                    </p>
-
-                    {uploadedCsv && uploadedFileName && (
-                      <div className="flex flex-col items-center gap-1 rounded-md border border-border bg-card px-3 py-2 text-xs">
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          <FileSpreadsheetIcon
-                            className="size-4 shrink-0 text-[var(--chart-1)]"
-                            aria-hidden="true"
-                          />
-                          <span className="font-medium text-foreground">
-                            {uploadedFileName}
-                          </span>
-                          {uploadedFileSizeKb !== null && (
-                            <span className="text-muted-foreground">
-                              ({uploadedFileSizeKb.toLocaleString("id-ID")} KB)
-                            </span>
-                          )}
-                          <span className="text-muted-foreground">
-                            • Terdeteksi{" "}
-                            <strong className="text-foreground">
-                              {uploadedCsv.kind === "coords"
-                                ? `${uploadedCsv.data.length.toLocaleString("id-ID")} koordinat`
-                                : `${uploadedCsv.data.length.toLocaleString("id-ID")} pasangan`}
-                            </strong>{" "}
-                            dari kolom{" "}
-                            <code>{uploadedCsv.detectedColumns}</code>
-                          </span>
-                        </div>
-                        {uploadedCsv.truncated && (
-                          <p className="text-center text-[11px] text-muted-foreground">
-                            File berukuran besar: otomatis mengambil hingga
-                            50.000 data pertama agar proses tetap cepat dan
-                            browser tetap ringan.
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <CsvUploadPanel
+                  value={uploaded}
+                  onChange={(next) => {
+                    setUploaded(next);
+                    if (next) {
+                      const pairs =
+                        next.csv.kind === "coords"
+                          ? Math.max(1, next.csv.data.length - 2)
+                          : next.csv.data.length;
+                      setCustomSizesInput(buildAutoSizes(pairs));
+                      setSampleLimitInput("10");
+                    }
+                  }}
+                  onError={setErrorMsg}
+                  disabled={isLoading}
+                />
               )}
 
               {customMode === "pairs" && (
@@ -1290,7 +819,7 @@ export default function Dashboard() {
                       htmlFor="custom-pairs"
                       className="text-xs font-medium text-foreground"
                     >
-                      Daftar Pasangan Jarak [a, b] (dalam meter)
+                      Pasangan angka, format [[a, b], [a, b]]
                     </label>
                     <button
                       type="button"
@@ -1301,7 +830,7 @@ export default function Dashboard() {
                       }}
                       className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     >
-                      Isi Contoh Data
+                      Pakai contoh
                     </button>
                   </div>
                   <textarea
@@ -1322,7 +851,7 @@ export default function Dashboard() {
                       htmlFor="custom-coords"
                       className="text-xs font-medium text-foreground"
                     >
-                      Daftar Titik Koordinat [lintang, bujur] (minimal 3 titik)
+                      Titik koordinat [lintang, bujur], minimal 3 titik
                     </label>
                     <button
                       type="button"
@@ -1333,7 +862,7 @@ export default function Dashboard() {
                       }}
                       className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     >
-                      Isi Contoh Data
+                      Pakai contoh
                     </button>
                   </div>
                   <textarea
@@ -1353,7 +882,7 @@ export default function Dashboard() {
                     htmlFor="custom-file"
                     className="text-xs font-medium text-foreground"
                   >
-                    Nama File Dataset CSV Bawaan
+                    Nama file CSV di folder data server
                   </label>
                   <Input
                     id="custom-file"
@@ -1372,8 +901,8 @@ export default function Dashboard() {
                     className="text-xs font-medium text-foreground"
                   >
                     {customMode === "file"
-                      ? 'Jumlah Data Uji (n), pisahkan dengan koma (mendukung "all")'
-                      : "Jumlah Data Uji (opsional, kosongkan untuk menguji semua data)"}
+                      ? 'Ukuran data (n). Pisahkan dengan koma, atau tulis "all"'
+                      : "Ukuran data (n). Kosongkan untuk memakai semua data"}
                   </label>
                   <Input
                     id="custom-sizes"
@@ -1400,7 +929,7 @@ export default function Dashboard() {
                     htmlFor="custom-sample-limit"
                     className="text-xs font-medium text-foreground"
                   >
-                    Jumlah Contoh Rasio
+                    Contoh FPB ditampilkan
                   </label>
                   <Input
                     id="custom-sample-limit"
@@ -1420,8 +949,8 @@ export default function Dashboard() {
                   >
                     <PlayIcon aria-hidden="true" />
                     {isLoading
-                      ? `Mengukur (${elapsedSec} dtk)...`
-                      : "Mulai Pengujian"}
+                      ? `Mengukur (${elapsedSec} detik)`
+                      : "Mulai pengujian"}
                   </Button>
                   {isLoading && (
                     <Button
@@ -1438,17 +967,6 @@ export default function Dashboard() {
               </div>
             </div>
           )}
-
-          {showAllSampleWarning && (
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>
-                Menampilkan seluruh contoh rasio pada jumlah data besar dapat
-                membuat halaman melambat. Sebaiknya isi <code>10</code> atau{" "}
-                <code>100</code> untuk pratinjau cepat.
-              </span>
-            </div>
-          )}
         </form>
       </section>
 
@@ -1457,20 +975,20 @@ export default function Dashboard() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
           <div
             role="tablist"
-            aria-label="Tampilan hasil benchmark"
+            aria-label="Tampilan hasil"
             className="flex flex-wrap gap-1.5"
           >
             {(
               [
-                { id: "overview", label: "Grafik + Tabel" },
-                { id: "chart", label: "Grafik Saja" },
+                { id: "overview", label: "Ringkasan" },
+                { id: "chart", label: "Grafik" },
                 {
                   id: "results",
-                  label: `Tabel Efisiensi (${data?.results.length ?? 0})`,
+                  label: `Tabel (${data?.results.length ?? 0})`,
                 },
                 {
                   id: "samples",
-                  label: `Verifikasi Rasio (${data?.samples.length ?? 0})`,
+                  label: `Contoh FPB (${data?.samples.length ?? 0})`,
                 },
               ] as const
             ).map((tab) => (
@@ -1553,7 +1071,7 @@ export default function Dashboard() {
                 className="min-h-11 px-2.5 md:min-h-7"
               >
                 <DownloadIcon aria-hidden="true" />
-                Ekspor CSV
+                Unduh CSV
               </Button>
             )}
           </div>
@@ -1585,7 +1103,7 @@ export default function Dashboard() {
               className="min-h-11 md:min-h-8"
             >
               <RefreshCwIcon aria-hidden="true" />
-              Coba Lagi
+              Coba lagi
             </Button>
           </div>
         )}
@@ -1597,8 +1115,9 @@ export default function Dashboard() {
             className="flex flex-col gap-3 py-4"
           >
             <p className="text-sm text-muted-foreground">
-              Sedang mengukur waktu eksekusi ({SCENARIO_META[scenario].label}
-              )... {elapsedSec} detik
+              Sedang mengukur: {SCENARIO_META[scenario].label}. Sudah{" "}
+              {elapsedSec} detik. Data besar bisa butuh beberapa menit (batas
+              5 menit).
             </p>
             <Skeleton className="h-72 w-full rounded-lg" />
           </div>
@@ -1607,11 +1126,11 @@ export default function Dashboard() {
         {!isLoading && !data && !errorMsg && (
           <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 p-8 text-center">
             <p className="text-sm font-medium text-foreground">
-              Belum ada hasil pengujian
+              Belum ada hasil
             </p>
             <p className="max-w-md text-xs text-muted-foreground">
-              Pilih algoritma, skenario, atau masukkan datamu di atas, lalu klik
-              Mulai Pengujian untuk melihat grafik dan tabel perbandingan.
+              Atur ukuran data di atas, lalu klik Mulai pengujian. Grafik dan
+              tabel akan muncul di sini.
             </p>
           </div>
         )}
@@ -1620,13 +1139,11 @@ export default function Dashboard() {
           <div className="flex flex-col gap-6">
             <div className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold text-foreground">
-                Grafik Perbandingan Waktu Eksekusi terhadap Jumlah Data (n)
+                Waktu eksekusi menurut ukuran data
               </h3>
               <p className="text-xs text-muted-foreground">
-                Skenario <strong>{SCENARIO_META[data.scenario].label}</strong>,
-                skala{" "}
-                <strong>{yScale === "log" ? "logaritmik" : "linear"}</strong>{" "}
-                dalam satuan{" "}
+                {SCENARIO_META[data.scenario].label}, skala{" "}
+                {yScale === "log" ? "logaritmik" : "linear"}, dalam{" "}
                 {unit === "us" ? "mikrodetik (µs)" : "nanodetik (ns)"}.
               </p>
               <BenchmarkChart
@@ -1639,7 +1156,7 @@ export default function Dashboard() {
 
             <div className="flex flex-col gap-2 border-t border-border pt-4">
               <h3 className="text-sm font-semibold text-foreground">
-                Tabel Perbandingan Running Time
+                Waktu per ukuran data
               </h3>
               <ResultsTable
                 results={data.results}
@@ -1651,28 +1168,27 @@ export default function Dashboard() {
             <div className="rounded-lg border border-border bg-muted/30 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Ringkasan Analisis Hasil Uji (
-                  {SCENARIO_META[data.scenario].label})
+                  Kesimpulan uji ini
                 </h3>
                 <div className="flex flex-wrap gap-3">
                   <Link
                     to="/compare"
                     className="font-medium text-foreground underline underline-offset-4 hover:opacity-80"
                   >
-                    Bandingkan 3 Skenario
+                    Bandingkan 3 kasus
                   </Link>
                   <Link
                     to="/analisis"
                     className="font-medium text-foreground underline underline-offset-4 hover:opacity-80"
                   >
-                    Lihat Pseudocode & Kelas Kompleksitas
+                    Lihat teori dan pseudocode
                   </Link>
                 </div>
               </div>
               <dl className="mt-3 grid gap-3 sm:grid-cols-3">
                 <div>
                   <dt className="text-muted-foreground">
-                    Kelas Kompleksitas Waktu
+                    Kompleksitas waktu
                   </dt>
                   <dd className="mt-0.5 font-medium text-foreground">
                     {SCENARIO_META[data.scenario].timeClass}
@@ -1680,7 +1196,7 @@ export default function Dashboard() {
                 </div>
                 <div>
                   <dt className="text-muted-foreground">
-                    Kompleksitas Ruang (Pembeda Utama)
+                    Kompleksitas memori (pembeda utama)
                   </dt>
                   <dd className="mt-0.5 font-medium text-foreground">
                     {SCENARIO_META[data.scenario].spaceClass}
@@ -1688,15 +1204,15 @@ export default function Dashboard() {
                 </div>
                 <div>
                   <dt className="text-muted-foreground">
-                    Rata-rata Overhead (n &gt; 10)
+                    Rata-rata untuk n &gt; 10
                   </dt>
                   <dd className="mt-0.5 font-medium tabular-nums text-foreground">
                     {avgOverheadStable !== null
-                      ? `Rekursif ${avgOverheadStable.toLocaleString("id-ID", {
+                      ? `Rekursif butuh ${avgOverheadStable.toLocaleString("id-ID", {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
-                        })}x dari Iteratif`
-                      : "Uji n > 10 untuk melihat tren stabil"}
+                        })}x waktu iteratif`
+                      : "Tambahkan n di atas 10 untuk melihat tren"}
                   </dd>
                 </div>
               </dl>
@@ -1708,12 +1224,10 @@ export default function Dashboard() {
           <div className="flex flex-col gap-3">
             <div>
               <h3 className="text-sm font-semibold text-foreground">
-                Bagaimana waktu eksekusi Iteratif vs Rekursif tumbuh terhadap
-                jumlah data (n)?
+                Waktu eksekusi menurut ukuran data
               </h3>
               <p className="text-xs text-muted-foreground">
-                Skenario <strong>{SCENARIO_META[data.scenario].label}</strong>{" "}
-                dalam satuan{" "}
+                {SCENARIO_META[data.scenario].label}, dalam{" "}
                 {unit === "us" ? "mikrodetik (µs)" : "nanodetik (ns)"}.
               </p>
             </div>
@@ -1735,96 +1249,7 @@ export default function Dashboard() {
         )}
 
         {!isLoading && data && activeTab === "samples" && (
-          <div className="flex flex-col gap-3">
-            {data.samples.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border bg-muted/20 p-6 text-center text-sm text-muted-foreground">
-                Belum ada contoh rasio yang ditampilkan. Isi Jumlah Contoh Rasio
-                lebih dari 0 lalu jalankan ulang pengujian.
-              </div>
-            ) : (
-              <>
-                <p className="text-xs text-muted-foreground">
-                  Cuplikan bukti penyederhanaan rasio jarak dari jumlah data
-                  terbesar (menampilkan{" "}
-                  {data.samples.length.toLocaleString("id-ID")} contoh).
-                </p>
-                <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full border-collapse text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-border text-xs font-medium text-muted-foreground">
-                        <th scope="col" className="py-2.5 pr-4">
-                          #
-                        </th>
-                        <th scope="col" className="py-2.5 pr-4 text-right">
-                          Jarak a (m)
-                        </th>
-                        <th scope="col" className="py-2.5 pr-4 text-right">
-                          Jarak b (m)
-                        </th>
-                        <th scope="col" className="py-2.5 pr-4 text-right">
-                          FPB / GCD(a, b)
-                        </th>
-                        <th scope="col" className="py-2.5 text-right">
-                          Rasio Sederhana (a/g : b/g)
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {data.samples.map((sample, index) => (
-                        <tr
-                          key={`${index}-${sample.a}-${sample.b}`}
-                          className="hover:bg-muted/30"
-                        >
-                          <td className="py-2 pr-4 tabular-nums text-muted-foreground">
-                            {index + 1}
-                          </td>
-                          <td className="py-2 pr-4 text-right tabular-nums">
-                            {sample.a.toLocaleString("id-ID")}
-                          </td>
-                          <td className="py-2 pr-4 text-right tabular-nums">
-                            {sample.b.toLocaleString("id-ID")}
-                          </td>
-                          <td className="py-2 pr-4 text-right font-medium tabular-nums text-[var(--chart-1)]">
-                            {sample.gcd.toLocaleString("id-ID")}
-                          </td>
-                          <td className="py-2 text-right font-medium tabular-nums">
-                            {sample.ratio_a.toLocaleString("id-ID")} :{" "}
-                            {sample.ratio_b.toLocaleString("id-ID")}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <ul className="flex flex-col gap-2.5 md:hidden">
-                  {data.samples.map((sample, index) => (
-                    <li
-                      key={`${index}-${sample.a}-${sample.b}`}
-                      className="rounded-lg border border-border bg-muted/20 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between text-muted-foreground">
-                        <span>Sample #{index + 1}</span>
-                        <span className="font-medium tabular-nums text-[var(--chart-1)]">
-                          GCD = {sample.gcd.toLocaleString("id-ID")}
-                        </span>
-                      </div>
-                      <div className="mt-1.5 flex items-center justify-between font-medium tabular-nums text-foreground">
-                        <span>
-                          {sample.a.toLocaleString("id-ID")} :{" "}
-                          {sample.b.toLocaleString("id-ID")}
-                        </span>
-                        <span>
-                          {sample.ratio_a.toLocaleString("id-ID")} :{" "}
-                          {sample.ratio_b.toLocaleString("id-ID")}
-                        </span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </div>
+          <SamplesTable samples={data.samples} />
         )}
       </section>
     </div>

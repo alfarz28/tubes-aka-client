@@ -26,17 +26,6 @@ export class ApiError extends Error {
 export const isRequestCanceled = (error: unknown): boolean =>
   axios.isCancel(error)
 
-const getBaseUrl = (): string => {
-  const fromVite = import.meta.env.API_BASE_URL
-  if (fromVite) {
-    return fromVite
-  }
-  if (typeof process !== "undefined" && process.env.BASE_URL) {
-    return process.env.BASE_URL
-  }
-  return ""
-}
-
 const extractErrorMessage = (
   data: FastApiErrorBody | undefined,
   fallback: string
@@ -57,7 +46,8 @@ const extractErrorMessage = (
 }
 
 export const apiClient = axios.create({
-  baseURL: getBaseUrl(),
+  // Baked in at build time from BASE_URL (see vite.config.ts and Dockerfile).
+  baseURL: import.meta.env.API_BASE_URL,
   timeout: 300_000,
   headers: {
     "Content-Type": "application/json",
@@ -95,26 +85,6 @@ export const apiHandler = {
     config?: AxiosRequestConfig
   ): Promise<T> => {
     const { data } = await apiClient.post<T>(url, payload, config)
-    return data
-  },
-  put: async <T, D = unknown>(
-    url: string,
-    payload?: D,
-    config?: AxiosRequestConfig
-  ): Promise<T> => {
-    const { data } = await apiClient.put<T>(url, payload, config)
-    return data
-  },
-  patch: async <T, D = unknown>(
-    url: string,
-    payload?: D,
-    config?: AxiosRequestConfig
-  ): Promise<T> => {
-    const { data } = await apiClient.patch<T>(url, payload, config)
-    return data
-  },
-  delete: async <T>(url: string, config?: AxiosRequestConfig): Promise<T> => {
-    const { data } = await apiClient.delete<T>(url, config)
     return data
   },
 }
