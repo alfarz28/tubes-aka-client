@@ -1,0 +1,73 @@
+name: CI/CD Frontend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-tubes-fe
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build production bundle
+        env:
+          BASE_URL: ${{ vars.BACKEND_URL || 'https://tubes-aka.kakashispiritnews.my.id' }}
+        run: npm run build
+
+  deploy:
+    needs: ci
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to VPS via SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/home/rahman/tubes-aka-client' }}
+          BACKEND_URL: ${{ vars.BACKEND_URL || 'https://tubes-aka.kakashispiritnews.my.id' }}
+        run: |
+          set -euo pipefail
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "${KEY_FILE}"' EXIT
+          printf '%s\n' "${VPS_SSH_KEY}" > "${KEY_FILE}"
+          chmod 600 "${KEY_FILE}"
+
+          ssh -i "${KEY_FILE}" -p "${VPS_PORT}" \
+            -o StrictHostKeyChecking=accept-new \
+            "${VPS_USER}@${VPS_HOST}" \
+            "APP_DIR='${VPS_APP_DIR}' BACKEND_URL='${BACKEND_URL}' bash -s" <<'EOF'
+          set -euo pipefail
+          cd "${APP_DIR}"
+          git pull --ff-only origin main
+          printf 'BASE_URL=%s\n' "${BACKEND_URL}" > .env
+          npm ci
+          npm run build
+          sudo -n systemctl restart tubes-fe
+          sudo -n systemctl is-active --quiet tubes-fe
+          EOF
