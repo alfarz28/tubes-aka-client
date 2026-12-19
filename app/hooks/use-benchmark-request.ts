@@ -16,6 +16,12 @@ export function useBenchmarkRequest<T>() {
     setIsLoading(false)
   }, [])
 
+  const reset = React.useCallback(() => {
+    cancel()
+    setData(null)
+    setErrorMsg(null)
+  }, [cancel])
+
   const fail = React.useCallback(
     (message: string) => {
       cancel()
@@ -59,5 +65,5 @@ export function useBenchmarkRequest<T>() {
     [cancel]
   )
 
-  return { data, isLoading, elapsedSec, errorMsg, setErrorMsg, run, cancel, fail }
+  return { data, isLoading, elapsedSec, errorMsg, setErrorMsg, run, cancel, reset, fail }
 }

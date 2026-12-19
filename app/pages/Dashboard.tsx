@@ -292,6 +292,7 @@ export default function Dashboard() {
     run,
     fail,
     cancel: cancelActiveRequest,
+    reset: resetRequest,
   } = useBenchmarkRequest<BenchmarkResponse>();
 
   const executeGet = React.useCallback(
@@ -418,7 +419,7 @@ export default function Dashboard() {
     const nextLimit = urlSampleLimit ?? DEFAULT_SAMPLE_LIMIT;
 
     if (scenario === "custom") {
-      cancelActiveRequest();
+      resetRequest();
       if (isValidCustomMode(urlMode)) {
         setCustomMode(urlMode);
         if (urlMode === "upload") {
@@ -439,6 +440,7 @@ export default function Dashboard() {
       return;
     }
 
+    resetRequest();
     setSizesInput(nextSizes);
     setSampleLimitInput(nextLimit);
     void executeGet(scenario, nextSizes, nextLimit);
@@ -453,6 +455,7 @@ export default function Dashboard() {
     urlSampleLimit,
     executeGet,
     cancelActiveRequest,
+    resetRequest,
   ]);
 
   const handleFormSubmit = (event: React.FormEvent<HTMLFormElement>) => {
